@@ -32,19 +32,141 @@
   <title>꿀꿀 도둑단</title>
   <link rel="manifest" href="manifest.json">
   <script>
-    // 다이얼 효과음(웹). 털이 목업 v2와 같은 합성음이다. lib/heist/web_beep_web.dart가 부른다.
+    // 게임 소리(웹). lib/audio/backend_web.dart가 window.ptAudio를 부른다.
+    // assets/sounds/*.wav(art_src/audio/make_sounds.py가 합성)를 받아 WebAudio로 낸다.
+    // 효과음은 한 번씩, 배경음은 층(slot)마다 이음매 없이 반복하고 GainNode로 볼륨을 옮긴다.
+    // 브라우저(특히 iOS Safari)는 사용자 입력 안에서만 소리 장치를 깨우므로 첫 입력마다 unlock한다.
     (function () {
-      var ac = null;
-      window.ptBeep = function (freq, dur, vol, type) {
-        try {
-          ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-          if (ac.state === 'suspended') ac.resume();
-          var o = ac.createOscillator(), g = ac.createGain();
-          o.type = type; o.frequency.value = freq; g.gain.value = vol;
-          o.connect(g); g.connect(ac.destination); o.start();
-          g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
-          o.stop(ac.currentTime + dur + 0.02);
-        } catch (e) {}
+      var ac = null, master = null, muted = false, unlocked = false;
+      var buffers = {}, loading = {}, slots = [];
+      // 소리 장치는 첫 입력(unlock) 때 만든다. 그 전에는 경고 없이 조용히 기다린다.
+      function ctx() {
+        if (ac) return ac;
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ac = new AC();
+        master = ac.createGain();
+        master.gain.value = muted ? 0 : 1;
+        master.connect(ac.destination);
+        return ac;
+      }
+      function url(file) {
+        // Flutter 웹은 자산을 assets/assets/에 둔다. <base href>를 따른다.
+        return new URL('assets/assets/sounds/' + file, document.baseURI).href;
+      }
+      function load(file) {
+        if (buffers[file]) return Promise.resolve(buffers[file]);
+        if (loading[file]) return loading[file];
+        var c = ac;
+        if (!c) return Promise.reject(new Error('audio locked'));
+        var p = fetch(url(file))
+          .then(function (r) { if (!r.ok) throw new Error(file + ' ' + r.status); return r.arrayBuffer(); })
+          // 옛 Safari는 Promise 판 decodeAudioData가 없어 콜백 판을 쓴다.
+          .then(function (data) { return new Promise(function (ok, no) { c.decodeAudioData(data, ok, no); }); })
+          .then(function (b) { buffers[file] = b; delete loading[file]; return b; });
+        p.catch(function () { delete loading[file]; });
+        loading[file] = p;
+        return p;
+      }
+      function play(file, vol, rate) {
+        var c = ac;
+        if (!c || muted) return;
+        var asked = c.currentTime;
+        var go = function (b) {
+          // 처음 받느라 0.3초 넘게 늦었으면 버린다(늦은 째깍은 헷갈린다).
+          if (c.currentTime - asked > 0.3) return;
+          var s = c.createBufferSource(), g = c.createGain();
+          s.buffer = b; s.playbackRate.value = rate || 1; g.gain.value = vol;
+          s.connect(g); g.connect(master); s.start();
+        };
+        if (buffers[file]) go(buffers[file]); else load(file).then(go, function () {});
+      }
+      function fadeOut(e, seconds) {
+        e.dead = true;
+        if (!e.gain) return;
+        var now = ac.currentTime;
+        e.gain.gain.cancelScheduledValues(now);
+        e.gain.gain.setValueAtTime(e.gain.gain.value, now);
+        e.gain.gain.linearRampToValueAtTime(0, now + seconds);
+        if (e.src) e.src.stop(now + seconds + 0.05);
+      }
+      function loop(slot, file, vol) {
+        var cur = slots[slot];
+        if (cur && cur.file === file && !cur.dead) return gain(slot, vol);
+        if (cur) fadeOut(cur, 0.8);
+        var e = { file: file, gain: null, target: vol, src: null, dead: false };
+        slots[slot] = e;
+        if (ac) begin(e);
+      }
+      function begin(e) {
+        var c = ac;
+        e.gain = c.createGain();
+        e.gain.gain.value = 0;
+        e.gain.connect(master);
+        load(e.file).then(function (b) {
+          if (e.dead) return;
+          var s = c.createBufferSource();
+          s.buffer = b; s.loop = true; s.connect(e.gain);
+          // 같은 길이의 층이 이미 돌고 있으면 박자를 맞춰 그 자리에서 시작한다(털이 바탕 + 긴장 층).
+          var offset = 0;
+          slots.forEach(function (o) {
+            if (o && o !== e && o.src && !o.dead && Math.abs(o.src.buffer.duration - b.duration) < 0.01) {
+              offset = (c.currentTime - o.startedAt) % b.duration;
+            }
+          });
+          s.start(0, offset);
+          e.src = s; e.startedAt = c.currentTime - offset;
+          e.gain.gain.setTargetAtTime(e.target, c.currentTime, 0.25);
+        }, function () {});
+      }
+      function gain(slot, vol) {
+        var e = slots[slot];
+        if (!e || e.dead) return;
+        e.target = vol;
+        if (e.src) e.gain.gain.setTargetAtTime(vol, ac.currentTime, 0.15);
+      }
+      function stop(slot, seconds) {
+        var e = slots[slot];
+        if (!e) return;
+        slots[slot] = null;
+        fadeOut(e, seconds);
+      }
+      function mute(m) {
+        muted = !!m;
+        if (master) master.gain.setTargetAtTime(muted ? 0 : 1, ac.currentTime, 0.05);
+      }
+      function unlock() {
+        var first = !ac;
+        var c = ctx();
+        if (!c) return;
+        // 입력 전에 부탁받은 배경음을 이제 튼다.
+        if (first) slots.forEach(function (e) { if (e && !e.dead) begin(e); });
+        if (c.state !== 'running') c.resume().catch(function () {});
+        if (unlocked) return;
+        unlocked = true;
+        // iOS Safari: 입력 안에서 빈 소리를 한 번 내야 장치가 풀린다.
+        var s = c.createBufferSource();
+        s.buffer = c.createBuffer(1, 1, 22050);
+        s.connect(c.destination);
+        s.start(0);
+      }
+      ['pointerdown', 'touchend', 'mousedown', 'keydown'].forEach(function (t) {
+        document.addEventListener(t, unlock, { capture: true, passive: true });
+      });
+      // 탭을 숨기면 소리를 멈추고, 돌아오면 다시 낸다.
+      document.addEventListener('visibilitychange', function () {
+        if (!ac) return;
+        if (document.hidden) ac.suspend().catch(function () {});
+        else if (unlocked) ac.resume().catch(function () {});
+      });
+      window.ptAudio = {
+        play: function (f, v, r) { try { play(f, v, r); } catch (e) {} },
+        loop: function (s, f, v) { try { loop(s, f, v); } catch (e) {} },
+        gain: function (s, v) { try { gain(s, v); } catch (e) {} },
+        stop: function (s, t) { try { stop(s, t); } catch (e) {} },
+        mute: function (m) { try { mute(m); } catch (e) {} },
+        unlock: function () { try { unlock(); } catch (e) {} },
+        preload: function (f) { load(f).catch(function () {}); }
       };
     })();
   </script>
