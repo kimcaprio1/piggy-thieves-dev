@@ -20,6 +20,8 @@
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="돼지 도둑이 되어 청진기로 금고 다이얼을 여는 게임">
 
+  <meta name="theme-color" content="#1C1F2B">
+
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -31,6 +33,20 @@
 
   <title>꿀꿀 도둑단: 털고 털리고</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    /* Flutter 첫 프레임 전까지 앱 느와르 바탕(WorldColors.ink)에 문장을 보여 준다 */
+    html, body { margin: 0; height: 100%; background: #1C1F2B; }
+    #splash {
+      position: fixed; inset: 0; z-index: 9999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: #1C1F2B;
+    }
+    #splash img { width: 128px; height: auto; }
+    #splash p {
+      margin: 12px 0 0; color: #F4F2EE; font-size: 18px; font-weight: 700; letter-spacing: 1px;
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    }
+  </style>
   <script>
     // 게임 소리(웹). lib/audio/backend_web.dart가 window.ptAudio를 부른다.
     // assets/sounds/*.wav(art_src/audio/make_sounds.py가 합성)를 받아 WebAudio로 낸다.
@@ -172,6 +188,23 @@
   </script>
 </head>
 <body>
+  <div id="splash" role="status" aria-label="꿀꿀 도둑단 시작 중">
+    <img src="splash.png" alt="꿀꿀 도둑단 문장">
+    <p>꿀꿀 도둑단</p>
+  </div>
+  <script>
+    // Flutter가 화면을 그리기 시작하면 시작 화면을 치운다.
+    (function () {
+      function hide() {
+        var s = document.getElementById('splash');
+        if (s && s.parentNode) s.parentNode.removeChild(s);
+      }
+      window.addEventListener('flutter-first-frame', hide);
+      new MutationObserver(function () {
+        if (document.querySelector('flutter-view, flt-glass-pane')) hide();
+      }).observe(document.body, { childList: true, subtree: true });
+    })();
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader
